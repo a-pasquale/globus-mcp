@@ -2,7 +2,7 @@ import random
 import sys
 import uuid
 from typing import Any
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, create_autospec, patch
 
 import pytest
 from globus_compute_sdk import Client
@@ -16,7 +16,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from globus_mcp.context import GlobusContext
 from globus_mcp.server import service_registry
 from globus_mcp.services.compute.client import get_compute_client
-from globus_mcp.services.compute.registry import register_compute
+from globus_mcp.services.compute.registry import COMPUTE_TOOLS, register_compute
 from globus_mcp.services.compute.tools import (
     _SHELL_FUNCTION_TEMPLATE,
     ALL_COMPUTE_TOOLS,
@@ -45,7 +45,7 @@ def test_compute_in_service_registry():
 
 
 def test_register_compute():
-    mcp = Mock(spec=MCPServer)
+    mcp = create_autospec(MCPServer, instance=True)
     register_compute(mcp)
     registered = [c[0][0] for c in mcp.add_tool.call_args_list]
     for tool in ALL_COMPUTE_TOOLS:
@@ -295,3 +295,33 @@ def test_globus_compute_get_task_status_deserialization_error(mock_ctx: Mock, mo
     mock_client.fx_serializer.deserialize.side_effect = Exception
     with pytest.raises(ToolError, match="Unable to deserialize result"):
         globus_compute_get_task_status(task_id=res_data["task_id"], ctx=mock_ctx)
+
+
+def test_register_compute_with_titles_and_annotations():
+    """Every tool has a title and says whether it only reads, so clients can ask before a change."""
+    mcp = create_autospec(MCPServer, instance=True)
+    register_compute(mcp)
+    registered = {call.args[0] for call in mcp.add_tool.call_args_list}
+    assert registered == set(ALL_COMPUTE_TOOLS) == set(COMPUTE_TOOLS)
+    for call in mcp.add_tool.call_args_list:
+        title, annotations = COMPUTE_TOOLS[call.args[0]]
+        assert call.kwargs == {"title": title, "annotations": annotations}
+        assert title
+        assert annotations.title is None
+        assert annotations.read_only_hint is not None
+        if annotations.read_only_hint:
+            # Reads return what other people wrote, so none claims a closed world.
+            assert annotations.open_world_hint is None
+        else:
+            assert annotations.destructive_hint is not None
+    # Registering only adds to Globus Compute, and each call gives a new ID.
+    for tool in (globus_compute_register_python_function, globus_compute_register_shell_command):
+        _, register = COMPUTE_TOOLS[tool]
+        assert register.destructive_hint is False
+        assert register.idempotent_hint is False
+        assert register.open_world_hint is False
+    # A task runs code that can do anything, on an endpoint that may be anyone's.
+    _, submit = COMPUTE_TOOLS[globus_compute_submit_task]
+    assert submit.destructive_hint is True
+    assert submit.idempotent_hint is False
+    assert submit.open_world_hint is None

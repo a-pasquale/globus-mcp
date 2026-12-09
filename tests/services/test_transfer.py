@@ -2,7 +2,7 @@ import random
 import uuid
 from http import HTTPStatus
 from typing import Any
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, create_autospec, patch
 
 import pytest
 from globus_sdk import GlobusAPIError, IterableTransferResponse, TransferClient, TransferData
@@ -12,7 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from globus_mcp.context import GlobusContext
 from globus_mcp.server import service_registry
 from globus_mcp.services.transfer.client import get_transfer_client
-from globus_mcp.services.transfer.registry import register_transfer
+from globus_mcp.services.transfer.registry import TRANSFER_TOOLS, register_transfer
 from globus_mcp.services.transfer.tools import (
     ALL_TRANSFER_TOOLS,
     _format_search_response,
@@ -52,7 +52,7 @@ def test_transfer_in_service_registry():
 
 
 def test_register_transfer():
-    mcp = Mock(spec=MCPServer)
+    mcp = create_autospec(MCPServer, instance=True)
     register_transfer(mcp)
     registered = [c[0][0] for c in mcp.add_tool.call_args_list]
     for tool in ALL_TRANSFER_TOOLS:
@@ -389,3 +389,26 @@ def test_globus_transfer_list_directory_api_error(mock_ctx: Mock, mock_client: M
         globus_transfer_list_directory(
             collection_id=str(uuid.uuid4()), path=random_string(), limit=100, offset=0, ctx=mock_ctx
         )
+
+
+def test_register_transfer_with_titles_and_annotations():
+    """Every tool has a title and says whether it only reads, so clients can ask before a change."""
+    mcp = create_autospec(MCPServer, instance=True)
+    register_transfer(mcp)
+    registered = {call.args[0] for call in mcp.add_tool.call_args_list}
+    assert registered == set(ALL_TRANSFER_TOOLS) == set(TRANSFER_TOOLS)
+    for call in mcp.add_tool.call_args_list:
+        title, annotations = TRANSFER_TOOLS[call.args[0]]
+        assert call.kwargs == {"title": title, "annotations": annotations}
+        assert title
+        assert annotations.title is None
+        assert annotations.read_only_hint is not None
+        if annotations.read_only_hint:
+            # Reads return what other people wrote, so none claims a closed world.
+            assert annotations.open_world_hint is None
+        else:
+            assert annotations.destructive_hint is not None
+    # A transfer can replace files at the destination, and each one is a new task.
+    _, submit = TRANSFER_TOOLS[globus_transfer_submit_task]
+    assert submit.destructive_hint is True
+    assert submit.idempotent_hint is False
